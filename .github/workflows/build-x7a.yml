@@ -1,0 +1,62 @@
+name: Build AbsentMotion X7a APK
+on:
+  push:
+    paths:
+      - apply_x7a.py
+      - .github/workflows/build-x7a.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    timeout-minutes: 180
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      ANDROID_HOME: /opt/android-sdk
+      ANDROID_NDK: /opt/android-sdk/ndk/30.0.16248370
+    steps:
+      - name: Install build tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates curl unzip xz-utils bzip2 python3 build-essential clang lld ninja-build openjdk-21-jdk-headless
+      - uses: actions/checkout@v4
+      - name: Retrieve upstream and optimise
+        run: |
+          git clone --branch v5.6.3 --depth 1 https://github.com/Comett1225/AbsentMotion.git source
+          cd source
+          test "$(git rev-parse HEAD)" = 1c01bb3a1b6dc88f4d6a475220108c8c515f114b
+          git submodule update --init --recursive
+          python3 ../apply_x7a.py
+          echo 'org.gradle.java.home=/usr/lib/jvm/java-21-openjdk-amd64' >> gradle.properties
+      - name: Install Android SDK and NDK
+        run: |
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          curl -fsSL -o /tmp/cmdline-tools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          echo '2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258  /tmp/cmdline-tools.zip' | sha256sum -c -
+          unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-tools
+          mv /tmp/cmdline-tools/cmdline-tools "$ANDROID_HOME/cmdline-tools/latest"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-37.0" "build-tools;37.0.0" "cmake;3.31.6" "ndk;30.0.16248370"
+      - name: Build and test
+        working-directory: source
+        run: |
+          sh tools/build_skia.sh
+          ./gradlew :app:testFossDebugUnitTest --tests app.absentmotion.engine.AdaptivePreviewTest --no-daemon
+          ./gradlew -PamTest=true :app:assembleFossRelease --no-daemon
+      - name: Sign and verify
+        working-directory: source
+        run: |
+          mkdir -p ../output
+          keytool -genkeypair -keystore /tmp/x7a-build.p12 -storetype PKCS12 -storepass temporary-build -keypass temporary-build -alias x7a -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=AbsentMotion X7a local build'
+          unsigned=$(find android/build/outputs/apk/foss/release -name '*.apk' -print -quit)
+          test -n "$unsigned"
+          "$ANDROID_HOME/build-tools/37.0.0/zipalign" -P 16 -f 4 "$unsigned" /tmp/aligned.apk
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" sign --ks /tmp/x7a-build.p12 --ks-pass pass:temporary-build --key-pass pass:temporary-build --out ../output/AbsentMotion-5.6.3-X7a.apk /tmp/aligned.apk
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose ../output/AbsentMotion-5.6.3-X7a.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AbsentMotion-X7a-APK
+          path: output/*.apk
+          if-no-files-found: error
