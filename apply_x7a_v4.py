@@ -291,3 +291,10 @@ replace(p, '            activity.settings.lighterPreview = true', '''           
             activity.settings.lighterPreview = true''')
 # Proxy generation and explicit preview preparation each have their own 600s cap.
 replace('tools/perf_bench.py', 'deadline = time.time() + 600 + 4 * seconds', 'deadline = time.time() + 1350 + 5 * seconds')
+
+# The new engine-supplied rays uniform must also be covered by the exact
+# shader contract test. Require it for rays only; reject it elsewhere.
+replace('android/src/test/kotlin/app/absentmotion/effects/EffectPackTest.kt',
+    '                (if ("pixel" in uniforms) mapOf("pixel" to ("float" to false)) else emptyMap()) +',
+    '''                (if ("pixel" in uniforms) mapOf("pixel" to ("float" to false)) else emptyMap()) +
+                (if (effect.key == "rays") mapOf("previewSamples" to ("float" to false)) else emptyMap()) +''')
