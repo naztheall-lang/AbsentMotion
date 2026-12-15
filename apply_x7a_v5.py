@@ -311,3 +311,70 @@ replace(p, 'return subprocess.run(ADB + [str(a) for a in args], capture_output=T
         raise RuntimeError("adb " + " ".join(str(a) for a in args) + ": " + result.stderr.strip())
     return result.stdout''')
 print('X7a V5 instant playback, bounded preview, decoder and fork UI changes applied')
+
+# Quick cache must not enter the export session, wait for every shader,
+# reload media, or seek the source video across the whole project.
+p = 'shared/kotlin/app/absentmotion/editor/PreviewCache.kt'
+replace(p, '                    folder.listFiles { f -> f.name.startsWith(CACHE_PREFIX) }?.forEach { it.delete() }',
+    '                    if (!quick) folder.listFiles { f -> f.name.startsWith(CACHE_PREFIX) }?.forEach { it.delete() }')
+replace(p, '                    withContext(Dispatchers.Default) { renderFrames(state.engine, scene, if (kept == null) range else kept.last + 1..range.last, expected.count(), (range.last - built.first + 1).coerceAtLeast(1), width, height, cell, next.accurateBlur, built, if (quick) started + QUICK_PREVIEW_NS else Long.MAX_VALUE) { resources = it } }',
+    '''                    withContext(Dispatchers.Default) {
+                        if (quick) renderQuickFrames(state, next, range, width, height, cell, built, started + QUICK_PREVIEW_NS)
+                        else renderFrames(state.engine, scene, if (kept == null) range else kept.last + 1..range.last, expected.count(),
+                            (range.last - built.first + 1).coerceAtLeast(1), width, height, cell, next.accurateBlur, built, Long.MAX_VALUE) { resources = it }
+                    }''')
+replace(p, '    private class Encoder(private val width: Int, private val height: Int) {',
+    '''    private suspend fun renderQuickFrames(state: EditorState, next: CacheKey, range: IntRange, width: Int, height: Int,
+                                          cell: Float, built: FrameStore, deadline: Long): Outcome {
+        if (!built.raw) return Outcome.Full
+        stillNs = 0L
+        encodeNs = 0L
+        fun current(): Boolean = !stopRequested && !state.playing && state.scene.node === next.scene.node &&
+            state.engine.mediaRevision.value == next.resources && System.nanoTime() < deadline
+        for (frame in range) {
+            currentCoroutineContext().ensureActive()
+            if (!current()) return if (stopRequested) Outcome.Stopped else Outcome.Full
+            if (!heapRoom(width.toLong() * height * 12)) return Outcome.Full
+            val began = System.nanoTime()
+            val pixels = state.engine.capturePreviewFrame(next.scene, next.scene.frameStart(frame), width, height, next.accurateBlur, ::current)
+                ?: return if (built.count > 0) Outcome.Full else Outcome.Failed
+            stillNs += System.nanoTime() - began
+            if (!current()) return if (stopRequested) Outcome.Stopped else Outcome.Full
+            val encodeStart = System.nanoTime()
+            flattenOnChecker(pixels, width, height, cell)
+            encodeNs += System.nanoTime() - encodeStart
+            if (!built.add(pixels)) return Outcome.Full
+            progress = (built.count.toFloat() / range.count()).coerceAtMost(0.99f)
+        }
+        return Outcome.Done
+    }
+
+    private class Encoder(private val width: Int, private val height: Int) {''')
+p = 'shared/kotlin/app/absentmotion/ui/editor/PlaybackControl.kt'
+replace(p, '            if (preparing) PreviewCache.cancel() else state.togglePlayback()',
+    '''            if (preparing) {
+                if (!desktop && settings.lighterPreview && settings.smoothPlayback && !settings.fullMotionBlur) {
+                    PreviewCache.clear()
+                    state.togglePlayback()
+                } else PreviewCache.cancel()
+            } else state.togglePlayback()''')
+
+# Validate the actual quick-cache path independently from the full-cache
+# benchmark. A timeout or a missing first frame is not a pass.
+p = 'android/src/debug/kotlin/app/absentmotion/Bench.kt'
+replace(p, '            val ready = CompletableDeferred<Unit>()\n            val preparedAt = System.nanoTime()',
+    '''            phase("quick") {
+                PreviewCache.render(state, activity, CoroutineScope(currentCoroutineContext()))
+                val settled = withTimeoutOrNull(2500L) {
+                    while (PreviewCache.phase == PreviewCache.Phase.Rendering) delay(8)
+                    true
+                } == true
+                val readyFrame = settled && PreviewCache.covers(state.frame)
+                if (!settled) PreviewCache.clear()
+                if (readyFrame) 1 else 0
+            }
+            PreviewCache.remove()
+            delay(250)
+            val ready = CompletableDeferred<Unit>()
+            val preparedAt = System.nanoTime()''')
+print('V5 quick preparation now uses nonblocking preview capture, with honest quick-cache benchmark')
