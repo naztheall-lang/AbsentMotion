@@ -87,7 +87,8 @@ replace(p, '        if (intent.hasExtra("previewCopies")) activity.settings.prev
 p = 'android/src/debug/kotlin/app/absentmotion/Bench.kt'
 replace(p, 'import app.absentmotion.editor.EditorState', '''import app.absentmotion.editor.EditorState
 import app.absentmotion.editor.PreviewCache
-import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeout''')
 replace(p, '        val started = System.nanoTime()\n        val advanced = run()', '''        val cachePlayer = if (name == "cached") PreviewCache.player else null
@@ -102,7 +103,7 @@ replace(p, '        delay(1000)\n        phase("scrub")', '''        if (activit
             delay(1000)
             val ready = CompletableDeferred<Unit>()
             val preparedAt = System.nanoTime()
-            PreviewCache.render(state, activity, activity.lifecycleScope) { ready.complete(Unit) }
+            PreviewCache.render(state, activity, CoroutineScope(currentCoroutineContext())) { ready.complete(Unit) }
             try { withTimeout(600_000L) { ready.await() } } finally {
                 if (!ready.isCompleted) PreviewCache.cancel()
             }
