@@ -83,8 +83,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
-      ANDROID_HOME: ${{ runner.temp }}/android-sdk
-      ANDROID_SDK_ROOT: ${{ runner.temp }}/android-sdk
+      ANDROID_HOME: /opt/x7a-android-sdk
+      ANDROID_SDK_ROOT: /opt/x7a-android-sdk
       AM_PACKAGE: app.absentmotion.x7a.v4
       AM_X7A_BENCH: '1'
       ANDROID_SERIAL: emulator-5554
@@ -99,6 +99,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends ffmpeg openjdk-21-jdk-headless unzip curl libpulse0 libgl1 libx11-6 libxcb1 libnss3 libxkbcommon0
           test -e /dev/kvm
           sudo chmod a+rw /dev/kvm
+          sudo mkdir -p "$ANDROID_HOME"
+          sudo chown "$(id -u):$(id -g)" "$ANDROID_HOME"
           mkdir -p "$ANDROID_HOME/cmdline-tools"
           curl --retry 3 -fsSL -o "$RUNNER_TEMP/cmdline-tools.zip" https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
           echo "2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258  $RUNNER_TEMP/cmdline-tools.zip" | sha256sum -c -
