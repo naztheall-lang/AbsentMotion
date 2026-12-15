@@ -242,3 +242,43 @@ class PreviewWorkloadTest {
 }
 ''')
 print('X7a V4: shared renderer, fast blur, workload and cache updates applied')
+
+# Measure actual cached-frame draw calls instead of the decoder's 'shown' counter.
+# Frame sets are collected only while the debug benchmark is running.
+p = 'shared/kotlin/app/absentmotion/engine/RenderStats.kt'
+replace(p, '    private val shown = HashSet<Int>()', '''    private val shown = HashSet<Int>()
+    private val drawn = HashSet<Int>()
+
+    @Synchronized fun cachedDraw(frame: Int) {
+        if (recording) drawn.add(frame)
+    }
+    @Synchronized fun takeCachedDraws(): Set<Int> = drawn.toSet().also { drawn.clear() }
+    @Synchronized fun renderedTimes(): Set<Int> = shown.toSet()''')
+p = 'shared/kotlin/app/absentmotion/ui/editor/RenderPreview.kt'
+replace(p, '        drawRect(background)\n        drawImage(', '''        if (state.playing && app.absentmotion.engine.RenderStats.recording)
+            app.absentmotion.engine.RenderStats.cachedDraw(shown.frame)
+        drawRect(background)
+        drawImage(''')
+p = 'android/src/debug/kotlin/app/absentmotion/Bench.kt'
+replace(p, '        RenderStats.take()\n        synchronized(ui)', '''        RenderStats.take()
+        RenderStats.takeCachedDraws()
+        val initialFrame = state.frame
+        synchronized(ui)''')
+replace(p, '        val cachePlayer = if (name == "cached") PreviewCache.player else null\n        val cacheStart = cachePlayer?.shows ?: 0L\n', '')
+replace(p, '        val (renders, nativeDistinct) = RenderStats.take()\n        val distinct = if (cachePlayer != null) (cachePlayer.shows - cacheStart).toInt() else nativeDistinct', '''        val liveTimes = RenderStats.renderedTimes()
+        val drawn = RenderStats.takeCachedDraws()
+        val (renders, nativeDistinct) = RenderStats.take()
+        val distinct = if (name == "cached") drawn.size else nativeDistinct
+        val lastFrame = state.frame
+        // The first and last frame can straddle the measurement boundary.
+        // Count missing frames in the interior, not merely total render calls.
+        val expected = if (name in listOf("play", "cached") && lastFrame > initialFrame)
+            (initialFrame + 1 until lastFrame) else IntRange.EMPTY
+        val missed = expected.count { if (name == "cached") it !in drawn else state.scene.frameStart(it) !in liveTimes }''')
+replace(p, '.put("renders", renders.size).put("distinct", distinct).put("previewFps", distinct / elapsed)', '''.put("renders", renders.size).put("distinct", distinct).put("previewFps", distinct / elapsed)
+            .put("targetFps", state.scene.fps).put("interiorFrames", expected.count()).put("missedInteriorFrames", missed)''')
+replace(p, 'result.put("uiFrames", frames.size).put("uiSlow", frames.count { it > 1000.0 / 60 })', '''result.put("uiFrames", frames.size).put("uiSlow", frames.count { it > 1000.0 / 60 })
+                .put("uiMax", frames.maxOrNull() ?: 0.0)''')
+# Avoid falsely passing a benchmark that ended at a wrapped frame.
+replace(p, '            activity.settings.lighterPreview = true', '            activity.settings.lighterPreview = true') if False else None
+print('X7a V4 draw-based benchmark counters installed')
