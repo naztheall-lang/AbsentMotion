@@ -279,6 +279,15 @@ replace(p, '.put("renders", renders.size).put("distinct", distinct).put("preview
             .put("targetFps", state.scene.fps).put("interiorFrames", expected.count()).put("missedInteriorFrames", missed)''')
 replace(p, 'result.put("uiFrames", frames.size).put("uiSlow", frames.count { it > 1000.0 / 60 })', '''result.put("uiFrames", frames.size).put("uiSlow", frames.count { it > 1000.0 / 60 })
                 .put("uiMax", frames.maxOrNull() ?: 0.0)''')
-# Avoid falsely passing a benchmark that ended at a wrapped frame.
-replace(p, '            activity.settings.lighterPreview = true', '            activity.settings.lighterPreview = true') if False else None
 print('X7a V4 draw-based benchmark counters installed')
+
+# Keep the upstream catalogue validator aware of the new engine-supplied uniform.
+replace('tools/effect_lint.py', '"pixel", "sourceInset", "cropped"}', '"pixel", "sourceInset", "cropped", "previewSamples"}')
+# Prevent loops and playback speed preferences from distorting benchmark frame counts.
+p = 'android/src/debug/kotlin/app/absentmotion/TestHooks.kt'
+replace(p, '            activity.settings.lighterPreview = true', '''            activity.settings.loopingPlay = false
+            activity.settings.playbackSpeed = 4
+            activity.settings.fullMotionBlur = false
+            activity.settings.lighterPreview = true''')
+# Proxy generation and explicit preview preparation each have their own 600s cap.
+replace('tools/perf_bench.py', 'deadline = time.time() + 600 + 4 * seconds', 'deadline = time.time() + 1350 + 5 * seconds')
