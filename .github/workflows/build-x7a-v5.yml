@@ -1,0 +1,236 @@
+name: X7a V5 - stress validation and APK
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - apply_x7a_v5.py
+      - x7a_shake_bench.py
+      - .github/workflows/build-x7a-v5.yml
+permissions:
+  contents: read
+concurrency:
+  group: x7a-v5-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  compile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    container: debian:trixie
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [x86_64, arm64-v8a]
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      ANDROID_HOME: /opt/android-sdk
+      ANDROID_NDK: /opt/android-sdk/ndk/30.0.16248370
+    steps:
+      - name: Install packages
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates curl unzip xz-utils bzip2 python3 build-essential clang lld ninja-build openjdk-21-jdk-headless
+      - uses: actions/checkout@v4
+      - name: Retrieve pinned source and apply all revisions
+        run: |
+          git clone --branch v5.6.3 --depth 1 https://github.com/Comett1225/AbsentMotion.git source
+          cd source
+          test "$(git rev-parse HEAD)" = 1c01bb3a1b6dc88f4d6a475220108c8c515f114b
+          git submodule update --init --recursive
+          python3 ../apply_x7a.py
+          python3 ../apply_x7a_v2.py
+          python3 ../apply_x7a_v3.py
+          python3 ../apply_x7a_v4.py
+          python3 ../apply_x7a_v5.py
+          python3 tools/effect_lint.py
+          echo 'org.gradle.java.home=/usr/lib/jvm/java-21-openjdk-amd64' >> gradle.properties
+      - name: Install Android SDK
+        run: |
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          curl -fsSL -o /tmp/cmdline-tools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          echo '2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258  /tmp/cmdline-tools.zip' | sha256sum -c -
+          unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-tools
+          mv /tmp/cmdline-tools/cmdline-tools "$ANDROID_HOME/cmdline-tools/latest"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-37.0" "build-tools;37.0.0" "cmake;3.31.6" "ndk;30.0.16248370"
+      - name: Compile and verify
+        working-directory: source
+        env:
+          ABI: ${{ matrix.abi }}
+        run: |
+          mkdir -p ../output
+          retry_gradle() {
+            for attempt in 1 2 3; do
+              if ./gradlew "$@"; then return 0; fi
+              if [ "$attempt" -lt 3 ]; then sleep 15; fi
+            done
+            return 1
+          }
+          if [ "$ABI" = x86_64 ]; then
+            sh tools/build_skia.sh x64
+            retry_gradle -PamAbi=x86_64 -PamTest=true :app:testFossDebugUnitTest --tests app.absentmotion.engine.AdaptivePreviewTest --tests app.absentmotion.editor.PreviewCacheTest --tests app.absentmotion.editor.PreviewDependenciesTest --tests app.absentmotion.editor.PreviewWorkloadTest --tests app.absentmotion.editor.QuickPreviewTest --tests app.absentmotion.compat.AlightEffectCoverageTest --tests app.absentmotion.compat.EffectMigrationTest --tests app.absentmotion.effects.EffectPackTest --tests app.absentmotion.media.VideoSamplesTest --tests app.absentmotion.media.ProxyRulesTest --no-daemon
+            retry_gradle -PamAbi=x86_64 -PamTest=true :app:assembleFossDebug --no-daemon
+            cp "$(find android/build/outputs/apk/foss/debug -name '*.apk' -print -quit)" ../output/emulator.apk
+            cp tools/perf_bench.py tools/sdk.py ../x7a_shake_bench.py ../output/
+          else
+            sh tools/build_skia.sh
+            retry_gradle -PamTest=true :app:assembleFossRelease --no-daemon
+            keytool -genkeypair -keystore /tmp/x7a-build.p12 -storetype PKCS12 -storepass temporary-build -keypass temporary-build -alias x7a -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=AbsentMotion X7a V5 local build'
+            unsigned=$(find android/build/outputs/apk/foss/release -name '*.apk' -print -quit)
+            test -n "$unsigned"
+            "$ANDROID_HOME/build-tools/37.0.0/zipalign" -P 16 -f 4 "$unsigned" /tmp/aligned.apk
+            "$ANDROID_HOME/build-tools/37.0.0/apksigner" sign --ks /tmp/x7a-build.p12 --ks-pass pass:temporary-build --key-pass pass:temporary-build --out ../output/AbsentMotion-X7a-V5.apk /tmp/aligned.apk
+            "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose ../output/AbsentMotion-X7a-V5.apk
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: candidate-${{ matrix.abi }}
+          path: output/
+          if-no-files-found: error
+  simulator:
+    needs: compile
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      ANDROID_HOME: /opt/x7a-android-sdk
+      ANDROID_SDK_ROOT: /opt/x7a-android-sdk
+      AM_PACKAGE: app.absentmotion.x7a.v5
+      AM_X7A_BENCH: '1'
+      ANDROID_SERIAL: emulator-5554
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: candidate-x86_64
+          path: bench
+      - name: Install simulator and video generator
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg openjdk-21-jdk-headless unzip curl libpulse0 libgl1 libx11-6 libxcb1 libnss3 libxkbcommon0
+          test -e /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          sudo mkdir -p "$ANDROID_HOME"
+          sudo chown "$(id -u):$(id -g)" "$ANDROID_HOME"
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          curl --retry 3 -fsSL -o "$RUNNER_TEMP/cmdline-tools.zip" https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          echo "2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258  $RUNNER_TEMP/cmdline-tools.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/cmdline-tools.zip" -d "$RUNNER_TEMP/commandline"
+          mv "$RUNNER_TEMP/commandline/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
+          printf '%s\n' "$ANDROID_HOME/cmdline-tools/latest/bin" "$ANDROID_HOME/platform-tools" "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+          set +o pipefail
+          yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses >/dev/null
+          set -o pipefail
+          sdkmanager --sdk_root="$ANDROID_HOME" "emulator" "platform-tools" "system-images;android-34;google_apis;x86_64"
+          echo no | avdmanager create avd --force -n x7a-test -k "system-images;android-34;google_apis;x86_64"
+      - name: Stress-test real Android runtime
+        timeout-minutes: 85
+        run: |
+          mkdir -p reports
+          timeout -k 5s 30s adb start-server
+          nohup "$ANDROID_HOME/emulator/emulator" -avd x7a-test -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -accel on -memory 4096 -cores 2 -gpu swiftshader_indirect > reports/emulator.log 2>&1 &
+          emulator_pid=$!
+          trap 'tail -n 100 reports/emulator.log || true' ERR
+          booted=0
+          for attempt in $(seq 1 90); do
+            if ! kill -0 "$emulator_pid" 2>/dev/null; then
+              echo "Emulator exited during startup"
+              exit 1
+            fi
+            if [ "$(timeout -k 2s 5s adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" = 1 ]; then
+              booted=1
+              break
+            fi
+            sleep 3
+          done
+          test "$booted" = 1
+          device() { timeout -k 5s 60s adb -s emulator-5554 "$@"; }
+          device shell wm size 720x1600
+          device shell wm density 300
+          device shell settings put system peak_refresh_rate 60.0
+          device shell settings put system min_refresh_rate 60.0
+          device shell settings put global window_animation_scale 0
+          device shell settings put global transition_animation_scale 0
+          device shell settings put global animator_duration_scale 0
+          device shell input keyevent 82
+          timeout -k 5s 180s adb -s emulator-5554 install -t bench/emulator.apk
+          device shell am start -W -n "$AM_PACKAGE/app.absentmotion.MainActivity" --es onboarding done --ez gl true
+          device shell mkdir -p "/sdcard/Android/data/$AM_PACKAGE/files"
+          # Add five real effects to each of the three clips in the upstream test scene.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("bench/perf_bench.py")
+          s = p.read_text()
+          start = s.index("def video_layer(")
+          end = s.index("\ndef shape_layer(", start)
+          block = s[start:end]
+          before = "</shape>')"
+          assert block.count(before) == 1
+          # Use concatenation outside the f-string, preserving the original scene syntax.
+          block = block.replace("</shape>')", "' + ''.join(EFFECTS) + '</shape>')")
+          p.write_text(s[:start] + block + s[end:])
+          PY
+          python3 -m py_compile bench/perf_bench.py bench/x7a_shake_bench.py
+          timeout -k 10s 1600s python3 bench/x7a_shake_bench.py reports/shake60
+          timeout -k 5s 20s adb -s emulator-5554 logcat -d > reports/shake60-logcat.txt
+          timeout -k 10s 1600s python3 bench/perf_bench.py reports/1080p --copies on --seconds 6 --label x7a-v5-1080p
+          timeout -k 5s 20s adb -s emulator-5554 logcat -d > reports/1080p-logcat.txt
+          timeout -k 10s 1600s python3 bench/perf_bench.py reports/4k --copies on --large --seconds 6 --label x7a-v5-4k
+          timeout -k 5s 20s adb -s emulator-5554 logcat -d > reports/4k-logcat.txt
+      - name: Check benchmark results without inventing performance
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          failures = []
+          for case in ("shake60", "1080p", "4k"):
+              rows = [json.loads(x) for x in (Path("reports") / case / "results.jsonl").read_text().splitlines()]
+              phases = {r["phase"]: r for r in rows}
+              assert {"play", "cached", "quick", "scrub", "drag"} <= phases.keys(), phases.keys()
+              quick = phases["quick"]
+              print(case, "quick cache seconds", quick["seconds"], "first frame cached", quick["advanced"])
+              if quick["advanced"] != 1 or quick["seconds"] >= 1.0:
+                  failures.append((case, "quick", quick))
+              for mode in ("play", "cached"):
+                  r = phases[mode]
+                  target = r["targetFps"]
+                  expected = r["interiorFrames"]
+                  missed = r["missedInteriorFrames"]
+                  print(case, mode, "fps", r["previewFps"], "missed interior frames", missed, "of", expected, "max UI frame ms", r["uiMax"])
+                  if expected < target or missed != 0 or r["previewFps"] < .97 * target or r["uiFrames"] == 0 or r["uiMax"] > 50:
+                      failures.append((case, mode, r))
+              for mode in ("scrub", "drag"):
+                  r = phases[mode]
+                  if r["advanced"] <= 0 or r["uiFrames"] == 0 or r["uiMax"] > 50:
+                      failures.append((case, mode, r))
+          assert not failures, f"Performance validation failed: {failures}"
+          PY
+      - name: Collect device logs
+        if: always()
+        timeout-minutes: 2
+        run: |
+          mkdir -p reports
+          timeout -k 5s 20s adb -s emulator-5554 logcat -d > reports/final-logcat.txt || true
+          timeout -k 5s 20s adb -s emulator-5554 shell dumpsys meminfo "$AM_PACKAGE" > reports/memory.txt || true
+          timeout -k 5s 10s adb devices -l > reports/devices.txt || true
+          tail -n 100 reports/emulator.log || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: X7a-V5-simulator-reports
+          path: |
+            reports/**/*.jsonl
+            reports/**/*.txt
+            reports/**/*.log
+          if-no-files-found: warn
+  validated-apk:
+    needs: simulator
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: candidate-arm64-v8a
+          path: output
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AbsentMotion-X7a-V5-validated-APK
+          path: output/AbsentMotion-X7a-V5.apk
+          if-no-files-found: error
