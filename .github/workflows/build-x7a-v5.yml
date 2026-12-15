@@ -8,11 +8,29 @@ on:
       - .github/workflows/build-x7a-v5.yml
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: x7a-v5-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  inputs:
+    runs-on: ubuntu-24.04
+    outputs:
+      reuse: ${{ steps.match.outputs.reuse }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: match
+        if: github.event_name == 'push' && github.event.before == '9b78b6e44a300a5fbbb83b95269ee47666dcb97b'
+        run: |
+          if git diff --quiet 9b78b6e44a300a5fbbb83b95269ee47666dcb97b HEAD -- . ':(exclude).github/workflows/build-x7a-v5.yml'; then
+            echo 'reuse=49633023498' >> "$GITHUB_OUTPUT"
+          fi
   compile:
+    needs: inputs
+    if: needs.inputs.outputs.reuse == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     container: debian:trixie
@@ -87,18 +105,23 @@ jobs:
           path: output/
           if-no-files-found: error
   simulator:
-    needs: compile
+    needs: [inputs, compile]
+    if: always() && !cancelled() && needs.inputs.result == 'success' && (needs.compile.result == 'success' || (needs.compile.result == 'skipped' && needs.inputs.outputs.reuse != ''))
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
       ANDROID_HOME: /opt/x7a-android-sdk
       ANDROID_SDK_ROOT: /opt/x7a-android-sdk
+      ANDROID_USER_HOME: /home/runner/.android
+      ANDROID_AVD_HOME: /home/runner/.android/avd
       AM_PACKAGE: app.absentmotion.x7a.v5
       AM_X7A_BENCH: '1'
       ANDROID_SERIAL: emulator-5554
     steps:
       - uses: actions/download-artifact@v4
         with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.inputs.outputs.reuse || github.run_id }}
           name: candidate-x86_64
           path: bench
       - name: Install simulator and video generator
@@ -120,7 +143,11 @@ jobs:
           yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses >/dev/null
           set -o pipefail
           sdkmanager --sdk_root="$ANDROID_HOME" "emulator" "platform-tools" "system-images;android-34;google_apis;x86_64"
-          echo no | avdmanager create avd --force -n x7a-test -k "system-images;android-34;google_apis;x86_64"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd --force -n x7a-test -p "$ANDROID_AVD_HOME/x7a-test.avd" -k "system-images;android-34;google_apis;x86_64"
+          test -s "$ANDROID_AVD_HOME/x7a-test.avd/config.ini"
+          printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-34\n' "$ANDROID_AVD_HOME/x7a-test.avd" > "$ANDROID_AVD_HOME/x7a-test.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx x7a-test
       - name: Stress-test real Android runtime
         timeout-minutes: 85
         run: |
@@ -154,6 +181,7 @@ jobs:
           timeout -k 5s 180s adb -s emulator-5554 install -t bench/emulator.apk
           device shell am start -W -n "$AM_PACKAGE/app.absentmotion.MainActivity" --es onboarding done --ez gl true
           device shell mkdir -p "/sdcard/Android/data/$AM_PACKAGE/files"
+          export PYTHONUNBUFFERED=1
           # Add five real effects to each of the three clips in the upstream test scene.
           python3 - <<'PY'
           from pathlib import Path
@@ -181,6 +209,13 @@ jobs:
           import json
           from pathlib import Path
           failures = []
+          import re
+          import os
+          pkg = re.escape(os.environ["AM_PACKAGE"])
+          crash = rf"(?:Process: |ANR in |am_(?:crash|anr).*?,|>>> ){pkg}(?:\b|:)"
+          for log in Path("reports").glob("*-logcat.txt"):
+              if re.search(crash, log.read_text(errors="replace")):
+                  failures.append((log.name, "app crash or ANR"))
           for case in ("shake60", "1080p", "4k"):
               rows = [json.loads(x) for x in (Path("reports") / case / "results.jsonl").read_text().splitlines()]
               phases = {r["phase"]: r for r in rows}
@@ -211,6 +246,7 @@ jobs:
           timeout -k 5s 20s adb -s emulator-5554 logcat -d > reports/final-logcat.txt || true
           timeout -k 5s 20s adb -s emulator-5554 shell dumpsys meminfo "$AM_PACKAGE" > reports/memory.txt || true
           timeout -k 5s 10s adb devices -l > reports/devices.txt || true
+          tail -n 60 reports/final-logcat.txt || true
           tail -n 100 reports/emulator.log || true
       - uses: actions/upload-artifact@v4
         if: always()
@@ -222,11 +258,14 @@ jobs:
             reports/**/*.log
           if-no-files-found: warn
   validated-apk:
-    needs: simulator
+    needs: [inputs, simulator]
+    if: always() && !cancelled() && needs.simulator.result == 'success'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
         with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.inputs.outputs.reuse || github.run_id }}
           name: candidate-arm64-v8a
           path: output
       - uses: actions/upload-artifact@v4
