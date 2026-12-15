@@ -3,6 +3,7 @@ on:
   push:
     paths:
       - apply_x7a.py
+      - apply_x7a_v2.py
       - .github/workflows/build-x7a.yml
   workflow_dispatch:
 permissions:
@@ -29,6 +30,7 @@ jobs:
           test "$(git rev-parse HEAD)" = 1c01bb3a1b6dc88f4d6a475220108c8c515f114b
           git submodule update --init --recursive
           python3 ../apply_x7a.py
+          python3 ../apply_x7a_v2.py
           echo 'org.gradle.java.home=/usr/lib/jvm/java-21-openjdk-amd64' >> gradle.properties
       - name: Install Android SDK and NDK
         run: |
@@ -43,7 +45,7 @@ jobs:
         working-directory: source
         run: |
           sh tools/build_skia.sh
-          ./gradlew :app:testFossDebugUnitTest --tests app.absentmotion.engine.AdaptivePreviewTest --no-daemon
+          ./gradlew :app:testFossDebugUnitTest --tests app.absentmotion.engine.AdaptivePreviewTest --tests app.absentmotion.editor.PreviewDependenciesTest --tests app.absentmotion.media.VideoSamplesTest --tests app.absentmotion.media.ProxyRulesTest --no-daemon
           ./gradlew -PamTest=true :app:assembleFossRelease --no-daemon
       - name: Sign and verify
         working-directory: source
@@ -53,10 +55,10 @@ jobs:
           unsigned=$(find android/build/outputs/apk/foss/release -name '*.apk' -print -quit)
           test -n "$unsigned"
           "$ANDROID_HOME/build-tools/37.0.0/zipalign" -P 16 -f 4 "$unsigned" /tmp/aligned.apk
-          "$ANDROID_HOME/build-tools/37.0.0/apksigner" sign --ks /tmp/x7a-build.p12 --ks-pass pass:temporary-build --key-pass pass:temporary-build --out ../output/AbsentMotion-5.6.3-X7a.apk /tmp/aligned.apk
-          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose ../output/AbsentMotion-5.6.3-X7a.apk
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" sign --ks /tmp/x7a-build.p12 --ks-pass pass:temporary-build --key-pass pass:temporary-build --out ../output/AbsentMotion-5.6.3-X7a-V2.apk /tmp/aligned.apk
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose ../output/AbsentMotion-5.6.3-X7a-V2.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: AbsentMotion-X7a-APK
+          name: AbsentMotion-X7a-V2-APK
           path: output/*.apk
           if-no-files-found: error
