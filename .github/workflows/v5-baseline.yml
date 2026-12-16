@@ -1,0 +1,189 @@
+name: V5 playback baseline
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/v5-baseline.yml
+permissions:
+  contents: read
+  actions: read
+jobs:
+  simulator:
+    strategy:
+      fail-fast: false
+      matrix:
+        scene: [shake60, 1080p, 4k]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      ANDROID_HOME: /opt/x7a-android-sdk
+      ANDROID_SDK_ROOT: /opt/x7a-android-sdk
+      ANDROID_USER_HOME: /home/runner/.android
+      ANDROID_AVD_HOME: /home/runner/.android/avd
+      AM_PACKAGE: app.absentmotion.x7a.v5
+      SCENE: ${{ matrix.scene }}
+      AM_X7A_BENCH: '1'
+      ANDROID_SERIAL: emulator-5554
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: candidate-x86_64
+          github-token: ${{ github.token }}
+          run-id: 49633023498
+          path: bench
+      - name: Install simulator and video generator
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg openjdk-21-jdk-headless unzip curl libpulse0 libgl1 libx11-6 libxcb1 libnss3 libxkbcommon0
+          test -e /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          sudo mkdir -p "$ANDROID_HOME"
+          sudo chown "$(id -u):$(id -g)" "$ANDROID_HOME"
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          curl --retry 3 -fsSL -o "$RUNNER_TEMP/cmdline-tools.zip" https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          echo "2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258  $RUNNER_TEMP/cmdline-tools.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/cmdline-tools.zip" -d "$RUNNER_TEMP/commandline"
+          mv "$RUNNER_TEMP/commandline/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
+          printf '%s\n' "$ANDROID_HOME/cmdline-tools/latest/bin" "$ANDROID_HOME/platform-tools" "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+          set +o pipefail
+          yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses >/dev/null
+          set -o pipefail
+          sdkmanager --sdk_root="$ANDROID_HOME" "emulator" "platform-tools" "system-images;android-34;google_apis;x86_64"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd --force -n x7a-test -p "$ANDROID_AVD_HOME/x7a-test.avd" -k "system-images;android-34;google_apis;x86_64"
+          test -s "$ANDROID_AVD_HOME/x7a-test.avd/config.ini"
+          printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-34\n' "$ANDROID_AVD_HOME/x7a-test.avd" > "$ANDROID_AVD_HOME/x7a-test.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx x7a-test
+      - name: Stress-test real Android runtime
+        timeout-minutes: 85
+        run: |
+          mkdir -p reports
+          timeout -k 5s 30s adb start-server
+          nohup "$ANDROID_HOME/emulator/emulator" -avd x7a-test -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -accel on -memory 4096 -cores 2 -gpu swiftshader_indirect > reports/emulator.log 2>&1 &
+          emulator_pid=$!
+          trap 'tail -n 100 reports/emulator.log || true' ERR
+          booted=0
+          for attempt in $(seq 1 90); do
+            if ! kill -0 "$emulator_pid" 2>/dev/null; then
+              echo "Emulator exited during startup"
+              exit 1
+            fi
+            if [ "$(timeout -k 2s 5s adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" = 1 ]; then
+              booted=1
+              break
+            fi
+            sleep 3
+          done
+          test "$booted" = 1
+          device() { timeout -k 5s 60s adb -s emulator-5554 "$@"; }
+          device shell wm size 720x1600
+          device shell wm density 300
+          device shell settings put system peak_refresh_rate 60.0
+          device shell settings put system min_refresh_rate 60.0
+          device shell settings put global window_animation_scale 0
+          device shell settings put global transition_animation_scale 0
+          device shell settings put global animator_duration_scale 0
+          device shell input keyevent 82
+          timeout -k 5s 180s adb -s emulator-5554 install -t bench/emulator.apk
+          device shell am start -W -n "$AM_PACKAGE/app.absentmotion.MainActivity" --es onboarding done --ez gl true
+          device shell run-as "$AM_PACKAGE" mkdir -p files
+          sleep 2
+          adb exec-out screencap -p > reports/home.png
+          export PYTHONUNBUFFERED=1
+          # Add five real effects to each of the three clips in the upstream test scene.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("bench/x7a_shake_bench.py")
+          s = p.read_text()
+          j = s.index('        subprocess.run(bench.ADB')
+          k = s.index('\n', j)
+          p.write_text(s[:j] + '        bench.stage(img, img.name)' + s[k:])
+          p = Path("bench/perf_bench.py")
+          s = p.read_text()
+          s = s[:s.index("DEVICE_DIR = ")] + 'DEVICE_DIR = f"/data/user/0/{PKG}/files"\n\ndef stage(local, name):\n    with open(local, "rb") as src:\n        subprocess.run(ADB + ["shell","-T","run-as",PKG,"sh","-c",f"\'cat > files/{name}\'"],stdin=src,check=True,timeout=90)\n    n = adb("shell", "run-as", PKG, "stat", "-c", "%s", "files/"+name).strip()\n    if int(n) != Path(local).stat().st_size:\n        raise ValueError(f"invalid app-owned fixture {name}")\n' + s[s.index("WIDTH, HEIGHT, FPS"):]
+          start = s.index('        if name not in adb(')
+          end = s.index('    xml = work', start)
+          s = s[:start] + "        stage(work / name, name)\n" + s[end:]
+          start = s.index('    adb("push", xml')
+          s = s[:start] + '    stage(xml, "perfbench.xml")' + s[s.index('\n', start):]
+          start = s.index("def video_layer(")
+          end = s.index("\ndef shape_layer(", start)
+          block = s[start:end]
+          before = "</shape>')"
+          assert block.count(before) == 1
+          # Use concatenation outside the f-string, preserving the original scene syntax.
+          block = block.replace("</shape>')", "' + ''.join(EFFECTS) + '</shape>')")
+          p.write_text(s[:start] + block + s[end:])
+          PY
+          python3 -m py_compile bench/perf_bench.py bench/x7a_shake_bench.py
+          (
+            for attempt in $(seq 1 160); do
+              if adb logcat -d -s AMBench | grep -q 'preview copies ready'; then
+                adb exec-out screencap -p > reports/editor.png
+                break
+              fi
+              sleep 3
+            done
+          ) &
+          case "$SCENE" in
+            shake60) timeout -k 10s 1600s python3 bench/x7a_shake_bench.py reports/shake60 ;;
+            1080p) timeout -k 10s 1600s python3 bench/perf_bench.py reports/1080p --copies on --seconds 6 --label baseline-1080p ;;
+            4k) timeout -k 10s 1600s python3 bench/perf_bench.py reports/4k --copies on --large --seconds 6 --label baseline-4k ;;
+          esac
+          timeout -k 5s 30s adb logcat -d > "reports/$SCENE-logcat.txt"
+      - name: Check benchmark results without inventing performance
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          failures = []
+          import re
+          import os
+          pkg = re.escape(os.environ["AM_PACKAGE"])
+          crash = rf"(?:Process: |ANR in |am_(?:crash|anr).*?,|>>> ){pkg}(?:\b|:)"
+          for log in Path("reports").glob("*-logcat.txt"):
+              if re.search(crash, log.read_text(errors="replace")):
+                  failures.append((log.name, "app crash or ANR"))
+          for case in (os.environ["SCENE"],):
+              rows = [json.loads(x) for x in (Path("reports") / case / "results.jsonl").read_text().splitlines()]
+              phases = {r["phase"]: r for r in rows}
+              assert {"play", "cached", "quick", "scrub", "drag"} <= phases.keys(), phases.keys()
+              quick = phases["quick"]
+              print(case, "quick cache seconds", quick["seconds"], "first frame cached", quick["advanced"])
+              if quick["advanced"] != 1 or quick["seconds"] >= 1.0:
+                  failures.append((case, "quick", quick))
+              for mode in ("play", "cached"):
+                  r = phases[mode]
+                  target = r["targetFps"]
+                  expected = r["interiorFrames"]
+                  missed = r["missedInteriorFrames"]
+                  print(case, mode, "fps", r["previewFps"], "missed interior frames", missed, "of", expected, "max UI frame ms", r["uiMax"])
+                  if expected < target or missed != 0 or r["previewFps"] < .97 * target or r["uiFrames"] == 0 or r["uiMax"] > 50:
+                      failures.append((case, mode, r))
+              for mode in ("scrub", "drag"):
+                  r = phases[mode]
+                  if r["advanced"] <= 0 or r["uiFrames"] == 0 or r["uiMax"] > 50:
+                      failures.append((case, mode, r))
+          assert not failures, f"Performance validation failed: {failures}"
+          PY
+      - name: Collect device logs
+        if: always()
+        timeout-minutes: 2
+        run: |
+          mkdir -p reports
+          timeout -k 5s 20s adb -s emulator-5554 logcat -d > reports/final-logcat.txt || true
+          timeout -k 5s 20s adb -s emulator-5554 shell dumpsys meminfo "$AM_PACKAGE" > reports/memory.txt || true
+          timeout -k 5s 10s adb devices -l > reports/devices.txt || true
+          grep -E "AMBench|AMTest|AndroidRuntime|AMEngine|AMVideo" reports/final-logcat.txt | tail -n 65 || true
+          tail -n 100 reports/emulator.log || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: baseline-${{ matrix.scene }}
+          path: |
+            reports/**/*.png
+            reports/**/*.jsonl
+            reports/**/*.txt
+            reports/**/*.log
+          if-no-files-found: warn
