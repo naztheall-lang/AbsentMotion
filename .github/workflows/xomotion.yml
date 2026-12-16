@@ -5,13 +5,14 @@ on:
     paths:
       - xomotion.py
       - xo_buffer.py
+      - xo_studio.py
       - x7a_shake_bench.py
       - .github/workflows/xomotion.yml
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: xo-buffer-${{ github.ref }}
+  group: xo-studio-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   compile:
@@ -43,7 +44,7 @@ jobs:
           python3 ../apply_x7a_v3.py
           python3 ../apply_x7a_v4.py
           python3 ../apply_x7a_v5.py
-          python3 ../xo_buffer.py
+          python3 ../xo_studio.py
           python3 tools/effect_lint.py
           echo 'org.gradle.java.home=/usr/lib/jvm/java-21-openjdk-amd64' >> gradle.properties
       - name: Install Android SDK
@@ -135,7 +136,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scene: [shake60, 1080p, 4k]
+        scene: [shake60, 1080p, 4k, edit30, interface]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
@@ -181,7 +182,7 @@ jobs:
         run: |
           mkdir -p reports
           timeout -k 5s 30s adb start-server
-          nohup "$ANDROID_HOME/emulator/emulator" -avd x7a-test -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -accel on -memory 4096 -cores 2 -feature -Vulkan -gpu swiftshader_indirect > reports/emulator.log 2>&1 &
+          nohup "$ANDROID_HOME/emulator/emulator" -avd x7a-test -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -accel on -memory 4096 -cores 2 -gpu swiftshader_indirect > reports/emulator.log 2>&1 &
           emulator_pid=$!
           trap 'tail -n 100 reports/emulator.log || true' ERR
           booted=0
@@ -212,6 +213,37 @@ jobs:
           device shell run-as "$AM_PACKAGE" mkdir -p files
           sleep 2
           adb exec-out screencap -p > reports/home.png
+          if [ "$SCENE" = interface ]; then
+            device shell input tap 360 1450
+            sleep 2
+            adb exec-out screencap -p > reports/step1.png
+            device shell input keyevent 4
+            sleep 1
+            device shell input tap 578 101
+            sleep 2
+            adb exec-out screencap -p > reports/step2.png
+            device shell am force-stop "$AM_PACKAGE"
+            device shell am start -W -n "$AM_PACKAGE/app.absentmotion.MainActivity" --es onboarding done --ez gl true
+            sleep 4
+            cat > bench/demo.xml <<'XML'
+          <scene title="Blue hour" width="1080" height="1080" fps="60" totalTime="6000" bgcolor="#ff0c1324"><shape id="1" label="Sun" startTime="0" endTime="6000" fillType="color" s=".circle"><transform><location value="540,540,0"/></transform><fillColor value="#ff7493ff"/><property name="size" type="vec2" value="340,340"/><effect id="absent.exposure"/></shape><text id="2" label="Title" startTime="0" endTime="6000" fillType="color" size="72" wrapWidth="980" align="center"><transform><location value="540,540,0"/></transform><fillColor value="#ffffffff"/><content>Blue hour</content></text></scene>
+          XML
+            adb shell -T run-as "$AM_PACKAGE" sh -c "'cat > files/demo.xml'" < bench/demo.xml
+            device shell am force-stop "$AM_PACKAGE"
+            device shell am start -W -n "$AM_PACKAGE/app.absentmotion.MainActivity" --es onboarding done --ez gl true --es xml /data/user/0/"$AM_PACKAGE"/files/demo.xml
+            sleep 9
+            adb exec-out screencap -p > reports/editor.png
+            device shell input swipe 360 982 360 982 950
+            sleep 2
+            adb exec-out screencap -p > reports/transport.png
+            device shell input keyevent 4
+            sleep 1
+            device shell input tap 672 87
+            sleep 3
+            adb exec-out screencap -p > reports/export.png
+            device shell pidof "$AM_PACKAGE"
+            exit 0
+          fi
           export PYTHONUNBUFFERED=1
           # Add five real effects to each of the three clips in the upstream test scene.
           python3 - <<'PY'
@@ -235,7 +267,8 @@ jobs:
           python3 -m py_compile bench/perf_bench.py bench/x7a_shake_bench.py
           (
             for attempt in $(seq 1 160); do
-              if adb logcat -d -s AMBench | grep -q 'media ready'; then
+              if adb logcat -d -s AMTest | grep -q 'media ready'; then
+                sleep 4
                 adb exec-out screencap -p > reports/editor.png
                 break
               fi
@@ -250,12 +283,28 @@ jobs:
             done
           ) &
           case "$SCENE" in
+            edit30)
+              mkdir -p reports/edit30
+              cd bench
+              python3 - <<'PY'
+          from pathlib import Path
+          import perf_bench as b
+          b.LENGTH = 3250
+          b.WIDTH = b.HEIGHT = 1080
+          def short(v):
+              return f'<scene title="Edit" width="1080" height="1080" fps="30" totalTime="{b.LENGTH}" bgcolor="#ff17273b">' + b.video_layer(0,v[0][0],v[0][1],v[0][2]) + b.shape_layer(1) + b.shape_layer(2) + '</scene>'
+          b.scene = short
+          b.run(Path("../reports/edit30"),3,"edit30",[("edit.mp4",1280,720,30,"testsrc2")],["--ez","x7aBench","true","--ez","previewCopies","true"])
+          PY
+              cd .. ;;
             shake60) timeout -k 10s 1600s python3 bench/x7a_shake_bench.py reports/shake60 ;;
             1080p) timeout -k 10s 1600s python3 bench/perf_bench.py reports/1080p --copies on --seconds 6 --label xo-1080p ;;
             4k) timeout -k 10s 1600s python3 bench/perf_bench.py reports/4k --copies on --large --seconds 6 --label xo-4k ;;
           esac
           timeout -k 5s 30s adb logcat -d > "reports/$SCENE-logcat.txt"
+          adb exec-out screencap -p > reports/finished.png
       - name: Verify playback, frame timing and cache results
+        if: matrix.scene != 'interface'
         run: |
           python3 - <<'PY'
           import json
