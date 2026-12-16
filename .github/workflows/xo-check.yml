@@ -32,7 +32,7 @@ jobs:
           python3 ../apply_x7a_v3.py
           python3 ../apply_x7a_v4.py
           python3 ../apply_x7a_v5.py
-          python3 ../xo_buffer.py
+          python3 ../xo_timeline.py
           python3 tools/effect_lint.py
           echo 'org.gradle.java.home=/usr/lib/jvm/java-21-openjdk-amd64' >> gradle.properties
       - name: Install Android SDK
@@ -54,7 +54,7 @@ jobs:
       - name: Check application sources before native linking
         working-directory: source
         run: |
-          ./gradlew -PamTest=true :app:compileFossDebugKotlin --no-daemon --info > ../build.log 2>&1 || {
+          ./gradlew -PamTest=true :app:compileFossDebugUnitTestKotlin --no-daemon --info > ../build.log 2>&1 || {
             grep -E 'Failed to|Could not|^e: |^w: |[Ee]rror:|^FAILURE|^Execution failed|Resource missing|^Plugin |Unresolved|What went wrong|Received status' ../build.log | tail -60
             tail -30 ../build.log
             exit 1
