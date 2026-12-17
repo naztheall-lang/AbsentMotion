@@ -10,13 +10,15 @@ on:
       - xo_cadence.py
       - xo_live.py
       - xo_pixels.py
+      - xo_watch.py
+      - xo_dispatch.py
       - x7a_shake_bench.py
       - .github/workflows/xomotion.yml
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: xo-pixels-${{ github.ref }}
+  group: xo-dispatch-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   compile:
@@ -48,7 +50,8 @@ jobs:
           python3 ../apply_x7a_v3.py
           python3 ../apply_x7a_v4.py
           python3 ../apply_x7a_v5.py
-          python3 ../xo_pixels.py
+          python3 ../xo_dispatch.py
+          python3 ../check_live_filters.py .
           python3 tools/effect_lint.py
           echo 'org.gradle.java.home=/usr/lib/jvm/java-21-openjdk-amd64' >> gradle.properties
       - name: Install Android SDK
@@ -147,9 +150,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scene: [shake60, 1080p, 4k, edit30, interface, section30]
+        scene: [shake60, 1080p, 4k, edit30, interface, section30, cut30]
         renderer: [gl]
         include:
+          - scene: cut30
+            renderer: vk
           - scene: edit30
             renderer: vk
           - scene: shake60
@@ -245,8 +250,12 @@ jobs:
             sleep 2
             adb exec-out screencap -p > reports/step2.png
             device shell am force-stop "$AM_PACKAGE"
-            device shell am start -W -n "$AM_PACKAGE/app.absentmotion.MainActivity" --es onboarding done --ez gl true
-            sleep 4
+            device shell am start -W -n "$AM_PACKAGE/app.absentmotion.MainActivity" --es onboarding done --ez gl true --ez stallProbe true
+            for attempt in $(seq 1 20); do
+              if device logcat -d -s AMTest | grep -F "watch probe passed"; then break; fi
+              sleep 1
+            done
+            device logcat -d -s AMTest | grep -F "watch probe passed"
             cat > bench/demo.xml <<'XML'
           <scene title="Blue hour" width="1080" height="1080" fps="60" totalTime="6000" bgcolor="#ff0c1324"><shape id="1" label="Sun" startTime="0" endTime="6000" fillType="color" s=".circle"><transform><location value="540,540,0"/></transform><fillColor value="#ff7493ff"/><property name="size" type="vec2" value="340,340"/><effect id="absent.exposure"/></shape><text id="2" label="Title" startTime="0" endTime="6000" fillType="color" size="72" wrapWidth="980" align="center"><transform><location value="540,540,0"/></transform><fillColor value="#ffffffff"/><content>Blue hour</content></text></scene>
           XML
@@ -276,13 +285,14 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           p = Path("bench/x7a_shake_bench.py")
-          s = p.read_text()
+          s = p.read_text().replace('"previewCopies","true"', '"previewCopies","false"').replace('"proxies","true"', '"proxies","false"')
           j = s.index('        subprocess.run(bench.ADB')
           k = s.index('\n', j)
           p.write_text(s[:j] + '        bench.stage(img, img.name)' + s[k:])
           p = Path("bench/perf_bench.py")
           s = p.read_text()
           import os
+          s = s.replace('"--ez", "proxies", "true"', '"--ez", "proxies", "false"')
           use_gl = "true" if os.environ["RENDERER"] == "gl" else "false"
           s = s.replace('"--ez", "gl", "false", *extras)', f'"--ez", "gl", "{use_gl}", *extras, "--ez", "directPreview", "true")')
           assert '"directPreview", "true"' in s
@@ -294,13 +304,14 @@ jobs:
           before = "</shape>')"
           assert block.count(before) == 1
           # Use concatenation outside the f-string, preserving the original scene syntax.
-          block = block.replace("</shape>')", "' + ''.join(EFFECTS) + '</shape>')")
+          if os.environ["SCENE"] != "cut30":
+              block = block.replace("</shape>')", "' + ''.join(EFFECTS) + '</shape>')")
           p.write_text(s[:start] + block + s[end:])
           PY
           python3 -m py_compile bench/perf_bench.py bench/x7a_shake_bench.py
           (
             for attempt in $(seq 1 160); do
-              if adb logcat -d -s AMTest | grep -q 'media ready'; then
+              if adb logcat -d -s AMTest | grep 'media ready'; then
                 sleep 4
                 adb exec-out screencap -p > reports/editor.png
                 break
@@ -316,7 +327,7 @@ jobs:
             done
           ) &
           case "$SCENE" in
-            edit30|section30)
+            edit30|section30|cut30)
               mkdir -p "reports/$SCENE"
               cd bench
               python3 - <<'PY'
@@ -330,12 +341,12 @@ jobs:
           def short(v):
               return f'<scene title="Edit" width="1080" height="1080" fps="{b.FPS}" totalTime="{b.LENGTH}" bgcolor="#ff17273b">' + b.video_layer(0,v[0][0],v[0][1],v[0][2]) + b.shape_layer(1) + b.shape_layer(2) + '</scene>'
           b.scene = short
-          b.run(Path("../reports")/case,3,case,[("edit.mp4",1280,720,30,"testsrc2")],["--ez","x7aBench","true","--ez","previewCopies","true","--ez","benchSection","true" if case=="section30" else "false"])
+          b.run(Path("../reports")/case,3,case,[("edit.mp4",1280,720,30,"testsrc2")],["--ez","x7aBench","true","--ez","previewCopies","false","--ez","benchSection","true" if case=="section30" else "false"])
           PY
               cd .. ;;
             shake60) timeout -k 10s 1600s python3 bench/x7a_shake_bench.py reports/shake60 ;;
-            1080p) timeout -k 10s 1600s python3 bench/perf_bench.py reports/1080p --copies on --seconds 6 --label xo-1080p ;;
-            4k) timeout -k 10s 1600s python3 bench/perf_bench.py reports/4k --copies on --large --seconds 6 --label xo-4k ;;
+            1080p) timeout -k 10s 1600s python3 bench/perf_bench.py reports/1080p --copies off --seconds 6 --label xo-1080p ;;
+            4k) timeout -k 10s 1600s python3 bench/perf_bench.py reports/4k --copies off --large --seconds 6 --label xo-4k ;;
           esac
           timeout -k 5s 30s adb logcat -d > "reports/$SCENE-logcat.txt"
           adb exec-out screencap -p > reports/finished.png
@@ -373,6 +384,8 @@ jobs:
               if (expected < target or missed or r["missedInteriorFrames"] or r["previewFps"] < .97 * target or
                   r["uiFrames"] == 0 or r["uiMax"] > 50 or r["renderMax"] > 1000 / target):
                   failures.append((case, "live", r))
+              if phases["scrub"]["advanced"] != (360 if case in {"4k", "1080p"} else 180):
+                  failures.append((case, "scrub over twice the requested duration"))
               for mode in ("scrub", "drag"):
                   r = phases[mode]
                   if r["advanced"] <= 0 or r["uiFrames"] == 0 or r["uiMax"] > 50:

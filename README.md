@@ -16,10 +16,11 @@ xoMotion installs separately as `app.xomotion.editor`. Keep earlier installation
 
 ## Verification
 
-The [Android workflow](.github/workflows/xomotion.yml) prepares the pinned upstream checkout and applies the X7a scripts followed by `xo_pixels.py`. That script loads `xo_live.py` and the earlier revisions. It checks the shader hashes before using their sampling equations. The workflow compiles Android x86-64 and ARM64, then runs the x86-64 build on Android 14 emulators with software graphics.
+The [Android workflow](.github/workflows/xomotion.yml) prepares the pinned upstream checkout and applies the X7a scripts followed by `xo_dispatch.py`. That script loads `xo_watch.py`, `xo_pixels.py`, `xo_live.py` and the earlier revisions. It checks the shader hashes before using their sampling equations. The workflow compiles Android x86-64 and ARM64, then runs the x86-64 build on Android 14 emulators with software graphics.
 
 - [First full-quality run](https://github.com/naztheall-lang/AbsentMotion/actions/runs/50095396968) tests live playback with the new decoder and graphics scheduling.
 - [Effect and pixel checks](https://github.com/naztheall-lang/AbsentMotion/actions/runs/50096061605) add closer-first Glow distance sampling and tighter bounds for RGB Split, Circular Ripple, Raster Transform and Rays. The five-effect and shake tests also compare two rendered frames per scene against the unmodified effect path on the same device. The comparison happens outside the live timing window.
+- The dispatch tests check the source timestamp returned by the hardware decoder and give pending video uploads one turn on the graphics thread before drawing. The interface test delays a separate message queue and verifies that stall detection recovers without requesting a stack from another thread. The cut30 control uses the same video and shapes as edit30 with the five filters removed for measurement only.
 - Run `python3 check_live_filters.py source` from the repository root with a patched checkout in `source`, Python 3 and a C++20 compiler. This checks 400,000 distance results and 1,200,000 shader coordinates. It does not need Android or a GPU.
 
 A failed frame test blocks endorsement even if the build compiles. Software emulation cannot measure the frame rate or thermals of a physical Honor X7a. The benchmark media are synthetic. The launcher photo and signing credentials are private and excluded from this repository.
