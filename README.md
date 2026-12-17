@@ -10,12 +10,12 @@ Hold **Play** to open Playback, or use the frame-rate button in the preview pane
 
 - **Live frame rate** limits live preview requests. Keeping a 60 fps project at 60 fps and previewing at 30 fps preserves its project timing. Choose the output rate independently on the export screen.
 - **Preview resolution** controls detail while moving. On the X7a the default is Half. The editor requests a full-size view and original video detail after you stop. Use Full if you prefer a sharper moving preview. This costs more GPU time.
-- **Buffer next 2s** and **Buffer next 5s** render from the playhead at the project rate. The number of seconds describes the span of the edit. Preparation time depends on the hardware and the effects. Play the buffered section again to use the prepared frames.
+- **Buffer next 2s** and **Buffer next 5s** render from the playhead. If the live rate divides the project rate evenly, the buffer uses that rate. For a 60 fps edit the 30 fps setting prepares 60 frames for a two-second section. Choose **Project** to buffer every frame. The number of seconds describes the span of the edit. Preparation time depends on the hardware and the effects. Play the buffered section again to use the prepared frames.
 - **Show preview FPS** counts distinct preview timestamps displayed by the editor. It is an estimate and cannot measure the phone's physical display refresh rate.
 
 ## Builds and checks
 
-The [Android workflow](.github/workflows/xomotion.yml) checks the upstream commit, applies the X7a scripts in order, then applies `xo_timeline.py`. That script loads `xo_studio.py`, `xo_buffer.py` and `xomotion.py` in dependency order. The older X7a workflows produce earlier builds.
+The [Android workflow](.github/workflows/xomotion.yml) checks the upstream commit, applies the X7a scripts in order, then applies `xo_cadence.py`. That script loads `xo_timeline.py`, `xo_studio.py`, `xo_buffer.py` and `xomotion.py` in dependency order. The older X7a workflows produce earlier builds.
 
 The ARM64 artifact is an unsigned build template with a placeholder launcher image. Set `XO_PHOTO` to a local WebP file before applying the scripts to use a custom icon. Keep the image and private signing keys outside the repository. Build with `-PamTest=true` for the xoMotion package and label. The workflow contains the complete SDK, native build, Gradle and alignment commands.
 
