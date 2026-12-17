@@ -1,4 +1,4 @@
-name: xoMotion Android • build and playback tests
+name: xoMotion • Android original-quality playback
 on:
   workflow_dispatch:
   push:
@@ -8,13 +8,14 @@ on:
       - xo_studio.py
       - xo_timeline.py
       - xo_cadence.py
+      - xo_live.py
       - x7a_shake_bench.py
       - .github/workflows/xomotion.yml
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: xo-cadence-${{ github.ref }}
+  group: xo-original-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   compile:
@@ -46,7 +47,7 @@ jobs:
           python3 ../apply_x7a_v3.py
           python3 ../apply_x7a_v4.py
           python3 ../apply_x7a_v5.py
-          python3 ../xo_cadence.py
+          python3 ../xo_live.py
           python3 tools/effect_lint.py
           echo 'org.gradle.java.home=/usr/lib/jvm/java-21-openjdk-amd64' >> gradle.properties
       - name: Install Android SDK
@@ -98,7 +99,7 @@ jobs:
             return 1
           }
           if [ "$ABI" = x86_64 ]; then
-            retry_gradle -PamAbi=x86_64 -PamTest=true :app:testFossDebugUnitTest --tests app.absentmotion.ui.editor.LiveHandoffTest --tests app.absentmotion.ui.editor.TimelineRowsTest --tests app.absentmotion.EngineWalkTest --tests app.absentmotion.engine.AdaptivePreviewTest --tests app.absentmotion.editor.PreviewCacheTest --tests app.absentmotion.editor.PreviewDependenciesTest --tests app.absentmotion.editor.PreviewWorkloadTest --tests app.absentmotion.editor.QuickPreviewTest --tests app.absentmotion.compat.AlightEffectCoverageTest --tests app.absentmotion.compat.EffectMigrationTest --tests app.absentmotion.effects.EffectPackTest --tests app.absentmotion.media.VideoSamplesTest --tests app.absentmotion.media.ProxyRulesTest --no-daemon
+            retry_gradle -PamAbi=x86_64 -PamTest=true :app:testFossDebugUnitTest --tests app.absentmotion.ui.editor.LiveHandoffTest --tests app.absentmotion.ui.editor.TimelineRowsTest --tests app.absentmotion.EngineWalkTest --tests app.absentmotion.engine.AdaptivePreviewTest --tests app.absentmotion.editor.PreviewCacheTest --tests app.absentmotion.editor.PreviewDependenciesTest --tests app.absentmotion.editor.PreviewWorkloadTest --tests app.absentmotion.editor.QuickPreviewTest --tests app.absentmotion.compat.AlightEffectCoverageTest --tests app.absentmotion.compat.EffectMigrationTest --tests app.absentmotion.effects.EffectPackTest --tests app.absentmotion.media.PreviewVideoStampTest --tests app.absentmotion.media.VideoSamplesTest --tests app.absentmotion.media.ProxyRulesTest --no-daemon
             retry_gradle -PamAbi=x86_64 -PamTest=true :app:assembleFossDebug --no-daemon
             cp "$(find android/build/outputs/apk/foss/debug -name '*.apk' -print -quit)" ../output/emulator.apk
             cp tools/perf_bench.py tools/sdk.py ../x7a_shake_bench.py ../output/
@@ -117,6 +118,7 @@ jobs:
             zipinfo -1 ../output/xoMotion-template.apk | grep xo_photo || true
           fi
       - uses: actions/upload-artifact@v4
+        if: matrix.abi == 'x86_64'
         with:
           name: candidate-${{ matrix.abi }}
           path: output/
@@ -145,6 +147,12 @@ jobs:
       fail-fast: false
       matrix:
         scene: [shake60, 1080p, 4k, edit30, interface, section30]
+        renderer: [gl]
+        include:
+          - scene: edit30
+            renderer: vk
+          - scene: shake60
+            renderer: vk
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
@@ -153,6 +161,7 @@ jobs:
       ANDROID_USER_HOME: /home/runner/.android
       ANDROID_AVD_HOME: /home/runner/.android/avd
       AM_PACKAGE: app.xomotion.editor
+      RENDERER: ${{ matrix.renderer }}
       SCENE: ${{ matrix.scene }}
       AM_X7A_BENCH: '1'
       ANDROID_SERIAL: emulator-5554
@@ -190,7 +199,9 @@ jobs:
         run: |
           mkdir -p reports
           timeout -k 5s 30s adb start-server
-          nohup "$ANDROID_HOME/emulator/emulator" -avd x7a-test -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -accel on -memory 4096 -cores 2 -gpu swiftshader_indirect > reports/emulator.log 2>&1 &
+          graphics=()
+          if [ "$RENDERER" = gl ]; then graphics=(-feature -Vulkan); fi
+          nohup "$ANDROID_HOME/emulator/emulator" "${graphics[@]}" -avd x7a-test -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -accel on -memory 4096 -cores 2 -gpu swiftshader_indirect > reports/emulator.log 2>&1 &
           emulator_pid=$!
           trap 'tail -n 100 reports/emulator.log || true' ERR
           booted=0
@@ -254,6 +265,7 @@ jobs:
             sleep 3
             adb exec-out screencap -p > reports/export.png
             device shell pidof "$AM_PACKAGE"
+            grep -q "Original quality" reports/panel.txt
             grep -q "Buffer next 2s" reports/panel.txt
             grep -q "Show preview FPS" reports/panel.txt
             exit 0
@@ -269,6 +281,10 @@ jobs:
           p.write_text(s[:j] + '        bench.stage(img, img.name)' + s[k:])
           p = Path("bench/perf_bench.py")
           s = p.read_text()
+          import os
+          use_gl = "true" if os.environ["RENDERER"] == "gl" else "false"
+          s = s.replace('"--ez", "gl", "false", *extras)', f'"--ez", "gl", "{use_gl}", *extras, "--ez", "directPreview", "true")')
+          assert '"directPreview", "true"' in s
           start = s.index("def video_layer(")
           end = s.index("\ndef shape_layer(", start)
           block = s[start:end]
@@ -337,24 +353,19 @@ jobs:
           for case in (os.environ["SCENE"],):
               rows = [json.loads(x) for x in (Path("reports") / case / "results.jsonl").read_text().splitlines()]
               phases = {r["phase"]: r for r in rows}
-              assert {"play", "cached", "quick", "scrub", "drag"} <= phases.keys(), phases.keys()
-              if case == "section30":
-                  segment = phases["section30"]
-                  print("30fps section", segment)
-                  if segment["interiorFrames"] < 30 or segment["missedInteriorFrames"] or segment["previewFps"] < 29.1 or segment["uiMax"] > 50:
-                      failures.append((case, "section30", segment))
-              quick = phases["quick"]
-              print(case, "quick cache seconds", quick["seconds"], "first frame cached", quick["advanced"])
-              if quick["advanced"] != 1 or quick["seconds"] >= 1.0:
-                  failures.append((case, "quick", quick))
-              for mode in ("play", "cached"):
-                  r = phases[mode]
-                  target = r["targetFps"]
-                  expected = r["interiorFrames"]
-                  missed = r["missedInteriorFrames"]
-                  print(case, mode, "fps", r["previewFps"], "missed interior frames", missed, "of", expected, "max UI frame ms", r["uiMax"])
-                  if expected < target or missed != 0 or r["previewFps"] < .97 * target or r["uiFrames"] == 0 or r["uiMax"] > 50:
-                      failures.append((case, mode, r))
+              assert {"play", "scrub", "drag"} == phases.keys(), phases.keys()
+              log = Path(f"reports/{case}-logcat.txt").read_text(errors="replace")
+              assert "full live preview, no cache or proxies" in log
+              assert 'play cached=true' not in log
+              assert '"backend":"' + ('gl' if os.environ['RENDERER']=='gl' else 'graphite') + '"' in log
+              r = phases["play"]
+              target = r["targetFps"]
+              expected = r["interiorFrames"]
+              missed = r["wrongOrMissing"]
+              print(case, "live fps", r["previewFps"], "wrong source or skipped", missed, "of", expected, "max UI ms", r["uiMax"])
+              if (expected < target or missed or r["missedInteriorFrames"] or r["previewFps"] < .97 * target or
+                  r["uiFrames"] == 0 or r["uiMax"] > 50 or r["renderMax"] > 1000 / target):
+                  failures.append((case, "live", r))
               for mode in ("scrub", "drag"):
                   r = phases[mode]
                   if r["advanced"] <= 0 or r["uiFrames"] == 0 or r["uiMax"] > 50:
@@ -375,7 +386,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: xo-reports-${{ matrix.scene }}
+          name: xo-reports-${{ matrix.renderer }}-${{ matrix.scene }}
           path: |
             reports/**/*.png
             reports/**/*.jsonl
