@@ -7,13 +7,14 @@ on:
       - xo_buffer.py
       - xo_studio.py
       - xo_timeline.py
+      - xo_cadence.py
       - x7a_shake_bench.py
       - .github/workflows/xomotion.yml
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: xo-studio-${{ github.ref }}
+  group: xo-cadence-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   compile:
@@ -45,7 +46,7 @@ jobs:
           python3 ../apply_x7a_v3.py
           python3 ../apply_x7a_v4.py
           python3 ../apply_x7a_v5.py
-          python3 ../xo_timeline.py
+          python3 ../xo_cadence.py
           python3 tools/effect_lint.py
           echo 'org.gradle.java.home=/usr/lib/jvm/java-21-openjdk-amd64' >> gradle.properties
       - name: Install Android SDK
@@ -143,7 +144,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scene: [shake60, 1080p, 4k, edit30, interface]
+        scene: [shake60, 1080p, 4k, edit30, interface, section30]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
@@ -296,18 +297,21 @@ jobs:
             done
           ) &
           case "$SCENE" in
-            edit30)
-              mkdir -p reports/edit30
+            edit30|section30)
+              mkdir -p "reports/$SCENE"
               cd bench
               python3 - <<'PY'
           from pathlib import Path
           import perf_bench as b
+          import os
+          case = os.environ['SCENE']
           b.LENGTH = 3250
+          b.FPS = 60 if case == 'section30' else 30
           b.WIDTH = b.HEIGHT = 1080
           def short(v):
-              return f'<scene title="Edit" width="1080" height="1080" fps="30" totalTime="{b.LENGTH}" bgcolor="#ff17273b">' + b.video_layer(0,v[0][0],v[0][1],v[0][2]) + b.shape_layer(1) + b.shape_layer(2) + '</scene>'
+              return f'<scene title="Edit" width="1080" height="1080" fps="{b.FPS}" totalTime="{b.LENGTH}" bgcolor="#ff17273b">' + b.video_layer(0,v[0][0],v[0][1],v[0][2]) + b.shape_layer(1) + b.shape_layer(2) + '</scene>'
           b.scene = short
-          b.run(Path("../reports/edit30"),3,"edit30",[("edit.mp4",1280,720,30,"testsrc2")],["--ez","x7aBench","true","--ez","previewCopies","true"])
+          b.run(Path("../reports")/case,3,case,[("edit.mp4",1280,720,30,"testsrc2")],["--ez","x7aBench","true","--ez","previewCopies","true","--ez","benchSection","true" if case=="section30" else "false"])
           PY
               cd .. ;;
             shake60) timeout -k 10s 1600s python3 bench/x7a_shake_bench.py reports/shake60 ;;
@@ -334,6 +338,11 @@ jobs:
               rows = [json.loads(x) for x in (Path("reports") / case / "results.jsonl").read_text().splitlines()]
               phases = {r["phase"]: r for r in rows}
               assert {"play", "cached", "quick", "scrub", "drag"} <= phases.keys(), phases.keys()
+              if case == "section30":
+                  segment = phases["section30"]
+                  print("30fps section", segment)
+                  if segment["interiorFrames"] < 30 or segment["missedInteriorFrames"] or segment["previewFps"] < 29.1 or segment["uiMax"] > 50:
+                      failures.append((case, "section30", segment))
               quick = phases["quick"]
               print(case, "quick cache seconds", quick["seconds"], "first frame cached", quick["advanced"])
               if quick["advanced"] != 1 or quick["seconds"] >= 1.0:
